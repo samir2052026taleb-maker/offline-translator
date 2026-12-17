@@ -32,9 +32,10 @@ class Translator:
         folder = str(models.model_path(model_key))
         self.model_key = model_key
         self.sp = spm.SentencePieceProcessor(model_file=os.path.join(folder, "sentencepiece.bpe.model"))
-        threads = max(1, (os.cpu_count() or 2) - 1)
-        self.tr = ctranslate2.Translator(folder, device="cpu", compute_type="int8", intra_threads=threads)
+        threads = max(1, min(8, (os.cpu_count() or 2) - 1))
+        self.tr = ctranslate2.Translator(folder, device="cpu", compute_type="int8", intra_threads=threads, inter_threads=1)
         self.lock = threading.Lock()
+        self.cache = {}
 
     # ---- splitting text into pieces the model handles well ----
     @staticmethod
@@ -68,7 +69,10 @@ class Translator:
 
     def translate(self, text: str, src: str, tgt: str,
                   progress: Optional[Callable[[int, int], None]] = None,
-                  cancelled: Optional[Callable[[], bool]] = None) -> str:
+                  cancelled: Optional[Callable[[], bool]] = None,
+                  partial: Optional[Callable[[str], None]] = None) -> str:
+        """Translate text. `partial` receives the translation so far after each small batch,
+        so the window can show results while the rest is still being translated."""
         if not text.strip():
             return ""
         if src == languages.AUTO:
@@ -79,23 +83,43 @@ class Translator:
         s, t = languages.get(src).nllb, languages.get(tgt).nllb
         paras = self.segments(text)
         flat = [p for para, _ in paras for p in para]
-        out, batch = [], 8
-        for i in range(0, len(flat), batch):
+        out = [None] * len(flat)
+        todo = []
+        for i, seg in enumerate(flat):
+            hit = self.cache.get((seg, s, t))
+            if hit is not None:
+                out[i] = hit
+            else:
+                todo.append(i)
+        # big batches are much faster on a CPU (9 sentences: 5 s together vs 21 s one by one);
+        # results are still shown batch by batch for long documents
+        groups = [todo[n:n + 12] for n in range(0, len(todo), 12)]
+        done_count = 0
+        for idx in groups:
             if cancelled and cancelled():
                 raise InterruptedError
-            chunk = flat[i:i + batch]
-            toks = [[s] + self.sp.encode(c, out_type=str)[:400] + ["</s>"] for c in chunk]
+            toks = [[s] + self.sp.encode(flat[i], out_type=str)[:400] + ["</s>"] for i in idx]
+            longest = max(len(tk) for tk in toks)
             with self.lock:
-                res = self.tr.translate_batch(toks, target_prefix=[[t]] * len(toks), beam_size=4,
+                res = self.tr.translate_batch(toks, target_prefix=[[t]] * len(toks), beam_size=2,
                                               no_repeat_ngram_size=4, repetition_penalty=1.2,
-                                              max_decoding_length=512)
-            out += [self.sp.decode(r.hypotheses[0][1:]) for r in res]
+                                              max_decoding_length=min(512, int(longest * 2) + 20))
+            for i, r in zip(idx, res):
+                out[i] = tidy(self.sp.decode(r.hypotheses[0][1:]))
+                self.cache[(flat[i], s, t)] = out[i]
+            done_count += len(idx)
             if progress:
-                progress(min(i + batch, len(flat)), len(flat))
-        # rebuild paragraphs
+                progress(done_count, len(todo))
+            if partial:
+                partial(self._join(paras, out))
+        return self._join(paras, out)
+
+    @staticmethod
+    def _join(paras, out) -> str:
         lines, k = [], 0
         for para, by_line in paras:
-            joiner = "\n" if by_line else " "
-            lines.append(joiner.join(out[k:k + len(para)]))
+            done = [o for o in out[k:k + len(para)] if o is not None]
+            if done:
+                lines.append(("\n" if by_line else " ").join(done))
             k += len(para)
         return tidy("\n\n".join(lines))

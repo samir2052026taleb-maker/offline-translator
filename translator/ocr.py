@@ -22,9 +22,13 @@ from . import languages, models, paths
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
+_ENV = dict(os.environ, OMP_THREAD_LIMIT="1")   # we run several Tesseracts side by side instead
+_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
 def _tesseract(args: List[str]) -> str:
     cmd = [paths.tesseract_exe()] + args
-    res = subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW)
+    res = subprocess.run(cmd, capture_output=True, creationflags=_NO_WINDOW, env=_ENV)
     return res.stdout.decode("utf-8", errors="replace")
 
 
@@ -46,9 +50,12 @@ def _base(gray: np.ndarray) -> np.ndarray:
     if np.mean(gray) < 110:
         gray = 255 - gray
     longest = max(gray.shape)
-    scale = 2400 / longest if longest < 2400 else 1.0
-    if scale > 1:
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    if longest < 1800:          # small / low-resolution picture: enlarge so letters are big enough
+        s = 1800 / longest
+        gray = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+    elif longest > 3500:        # huge photo: shrink, it only slows things down
+        s = 3500 / longest
+        gray = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
     return gray
 
 
@@ -164,24 +171,41 @@ def ocr_languages(src: str, sample: np.ndarray) -> str:
         names = [lang.tess] + ([] if lang.tess == "eng" else ["eng"])
         models.ensure_tessdata(names)
         return "+".join(names)
-    script = _SCRIPT_MAP.get(detect_script(_base(sample)) or "", None) or "Latin"
+    small = _base(sample)
+    if max(small.shape) > 2000:
+        f = 2000 / max(small.shape)
+        small = cv2.resize(small, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
+    script = _SCRIPT_MAP.get(detect_script(small) or "", None) or "Latin"
     names = _SCRIPT_LANGS.get(script, [f"script/{script}"])
     models.ensure_tessdata(names)
     return "+".join(names)
 
 
-def read_image(image, src: str = languages.AUTO, deep: bool = True,
-               lang: Optional[str] = None) -> Tuple[str, float]:
-    """OCR one image. Returns (text, confidence 0-100)."""
+def read_image(image, src: str = languages.AUTO, deep: bool = False,
+               lang: Optional[str] = None, cancelled=None) -> Tuple[str, float]:
+    """OCR one image. Returns (text, confidence 0-100).
+
+    Quick path first (two clean-ups read side by side). Only if the result looks
+    unsure, or Deep scan is on, more clean-ups and layouts are tried.
+    """
+    from concurrent.futures import ThreadPoolExecutor
     gray = load_image(image)
     lang = lang or ocr_languages(src, gray)
-    best = (-1.0, "", None)
-    for name, v in variants(gray, deep).items():
-        score, text = _run(v, lang, 6)
-        if score > best[0]:
-            best = (score, text, v)
-    # try a second page-layout mode on the winner (helps with columns / scattered text)
-    score, text = _run(best[2], lang, 4 if deep else 3)
-    if score > best[0]:
-        best = (score, text, best[2])
+    vs = variants(gray, True)
+    first = ["otsu", "flat"]
+    rest = [k for k in vs if k not in first]
+
+    def attempt(jobs):
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            futs = [(name, psm, pool.submit(_run, vs[name], lang, psm)) for name, psm in jobs]
+            return [(f.result()[0], f.result()[1], name, psm) for name, psm, f in futs]
+
+    results = attempt([(n, 6) for n in first])
+    best = max(results)
+    good_enough = best[0] >= 75
+    if cancelled and cancelled():
+        raise InterruptedError
+    if deep or not good_enough:
+        results += attempt([(n, 6) for n in rest] + [(best[2], 4)])
+        best = max(results)
     return best[1].strip(), max(0.0, best[0])

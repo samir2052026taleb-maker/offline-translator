@@ -40,13 +40,15 @@ def _read_docx(path: Path) -> str:
     return "\n\n".join(p.strip() for p in text.split("\n") if p.strip())
 
 
-def _read_pdf(path: Path, src: str, deep: bool, progress: Progress) -> str:
+def _read_pdf(path: Path, src: str, deep: bool, progress: Progress, cancelled=None) -> str:
     import fitz  # PyMuPDF
     pages = []
     with fitz.open(str(path)) as pdf:
         n = len(pdf)
         lang = None
         for i, page in enumerate(pdf):
+            if cancelled and cancelled():
+                raise InterruptedError
             if progress:
                 progress(f"Reading page {i + 1} of {n}", i, n)
             text = page.get_text("text").strip()
@@ -58,14 +60,15 @@ def _read_pdf(path: Path, src: str, deep: bool, progress: Progress) -> str:
             img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
             if lang is None:
                 lang = ocr.ocr_languages(src, img)
-            text, _ = ocr.read_image(img, src, deep, lang=lang)
+            text, _ = ocr.read_image(img, src, deep, lang=lang, cancelled=cancelled)
             pages.append(text)
         if progress:
             progress("Done", n, n)
     return "\n\n".join(p for p in pages if p)
 
 
-def extract_text(path, src: str = languages.AUTO, deep: bool = True, progress: Progress = None) -> str:
+def extract_text(path, src: str = languages.AUTO, deep: bool = False, progress: Progress = None,
+                 cancelled=None) -> str:
     """Return the text of a file, using OCR where needed."""
     path = Path(path)
     ext = path.suffix.lower()
@@ -74,11 +77,11 @@ def extract_text(path, src: str = languages.AUTO, deep: bool = True, progress: P
     if ext == ".docx":
         return _read_docx(path)
     if ext == ".pdf":
-        return _read_pdf(path, src, deep, progress)
+        return _read_pdf(path, src, deep, progress, cancelled)
     if ext in IMAGE_EXT:
         if progress:
             progress("Reading image", 0, 1)
-        text, _ = ocr.read_image(path, src, deep)
+        text, _ = ocr.read_image(path, src, deep, cancelled=cancelled)
         return text
     if ext == ".doc":
         raise ValueError("Old .doc files are not supported. Open it in Word and save it as .docx first.")

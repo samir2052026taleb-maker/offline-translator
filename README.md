@@ -19,6 +19,8 @@ How to use:
 - Copied a screenshot? Click **Paste image** (Ctrl+Shift+V).
 - Text read from images appears on the left so you can fix mistakes, then press Translate again.
 - **Deep scan** tries more image clean-ups: slower, but better for blurry or dark photos.
+- Need more speed? Pick **⚡ Faster** in the top-right box (about twice as fast as Best quality).
+- **Stop** (or Esc) cancels at once. Changing the target language re-translates automatically.
 
 ## Android
 
