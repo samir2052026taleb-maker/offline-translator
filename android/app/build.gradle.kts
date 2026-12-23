@@ -15,7 +15,7 @@ android {
 
     defaultConfig {
         applicationId = "com.samir.offlinetranslator"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 35
         versionName = appVersion
         versionCode = parts[0] * 10000 + parts[1] * 100 + parts[2]

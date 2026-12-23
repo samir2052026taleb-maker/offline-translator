@@ -43,7 +43,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var job: Job? = null
 
-    private fun setStatus(s: String) { status = s }
+    private fun showStatus(s: String) { status = s }
 
     fun setSource(key: String) { src = key; prefs.edit().putString("src", key).apply() }
 
@@ -110,7 +110,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launchTask
             }
             val result = engine.translate(text, from, target,
-                status = { setStatus(it) },
+                status = { showStatus(it) },
                 partial = { soFar, p -> output = soFar; progress = p })
             output = result
             status = "Translated from ${Languages.get(from).name} to ${Languages.get(target).name}."
@@ -149,7 +149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val from = if (src == Languages.AUTO) engine.detect(text) else src
         detected = from
         if (from == tgt) { output = text; status = "The text is already in ${Languages.get(tgt).name}."; return }
-        output = engine.translate(text, from, tgt, status = { setStatus(it) },
+        output = engine.translate(text, from, tgt, status = { showStatus(it) },
             partial = { soFar, p -> output = soFar; progress = p })
         status = "Translated from ${Languages.get(from).name} to ${Languages.get(tgt).name}."
     }
